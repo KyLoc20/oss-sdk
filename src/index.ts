@@ -1,7 +1,7 @@
 /**
  * oss-sdk — multi-provider object storage.
  *
- * Default entry: types, core, remoteFs, r2.
+ * Default entry: types, core, r2, discovery.
  * For local filesystem provider, import `oss-sdk/node`.
  *
  * Note: create/get use local file paths and require Node.js.
@@ -20,13 +20,6 @@ export {
     type OssSdkTelemetryFilePayload,
     type OssSdkTelemetryOp,
 } from "./telemetry/index.js";
-
-export {
-    createRemoteFsStorageProvider,
-    putRemoteFileFromPath,
-    type RemoteFsStorageProvider,
-    type RemoteFsStorageProviderOptions,
-} from "./providers/remote-fs/index.js";
 
 export {
     createR2StorageProvider,

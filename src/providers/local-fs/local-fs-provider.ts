@@ -4,12 +4,21 @@ import { normalizeUniqueName } from "../../core/body.js";
 import { StorageConfigError, StorageError, StorageNotFoundError } from "../../core/errors.js";
 import { downloadUrlToFile } from "../../core/http.js";
 import {
+    assertLocalFsBucketReady,
+    normalizeLocalFsBucketSync,
+} from "../../core/normalize-bucket.js";
+import {
     assertSourceFilePath,
     copyFileStream,
     isHttpUrl,
     prepareDestFile,
 } from "../../core/path-io.js";
-import { buildProviderId } from "../../types/provider-id.js";
+import { getStorageProviderId } from "../../discovery/get-storage-provider-id.js";
+import {
+    encodeLocalFsLocator,
+    parseLocalFsProviderId,
+    resolveLocalFsObjectRef,
+} from "../../types/local-fs-locator.js";
 import type {
     CheckExistParams,
     CheckExistResult,
@@ -20,28 +29,46 @@ import type {
     GetResult,
     StorageProvider,
 } from "../../types/storage.types.js";
+import { assertLocalFsRuntimeDevice } from "./local-fs-device.js";
 
 export interface LocalFsStorageProviderOptions {
-    /** Absolute root directory for objects. */
-    rootDir: string;
+    /** Device id (e.g. hostname); used with bucket in {@link getStorageProviderId}. */
+    deviceId: string;
     /**
-     * Full provider id or suffix.
-     * Examples: `fs:windows-storage:HOST`, `windows-storage:HOST`.
+     * Absolute bucket root (落盘目录). Normalized and validated at init.
+     * @deprecated Use `bucket`. */
+    rootDir?: string;
+    /** Absolute bucket root (落盘目录). Normalized and validated at init. */
+    bucket?: string;
+    /**
+     * Expected full provider id. When omitted, derived via getStorageProviderId.
+     * When set, must match the derived id.
      */
-    id: string;
-    /** Optional HTTP base that maps keys to downloadable URLs. */
+    id?: string;
+    /** Optional HTTP base that maps keys to downloadable URLs (not used as CreateResult.locator). */
     publicBaseUrl?: string;
     /**
-     * When false (default), reject paths whose symlink chain escapes rootDir.
+     * When false (default), reject paths whose symlink chain escapes bucket root.
      */
     allowSymlinksOutsideRoot?: boolean;
+    /**
+     * When true (default), require os.hostname() to match deviceId before I/O.
+     * verifyStorageProvider passes false.
+     */
+    strictRuntimeDevice?: boolean;
 }
 
 export interface LocalFsStorageProvider extends StorageProvider {
     readonly kind: "localFs";
+    readonly id: string;
+    readonly deviceId: string;
+    readonly bucket: string;
+    /** @deprecated Use `bucket`. */
     readonly rootDir: string;
-    resolvePath(uniqueName: string): string;
-    objectLocator(uniqueName: string): string;
+    resolvePath(key: string, bucket?: string): string;
+    objectLocator(key: string, bucket?: string): string;
+    /** @internal verifyStorageProvider sets false to skip hostname check. */
+    readonly strictRuntimeDevice?: boolean;
 }
 
 function assertInsideRoot(rootDir: string, absolutePath: string, providerId: string): void {
@@ -51,13 +78,12 @@ function assertInsideRoot(rootDir: string, absolutePath: string, providerId: str
     if (rel === "" || (!rel.startsWith("..") && !rel.split(sep).includes(".."))) {
         return;
     }
-    throw new StorageError(`Path escapes storage root: ${absolutePath}`, {
+    throw new StorageError(`Path escapes storage bucket: ${absolutePath}`, {
         code: "PATH_ESCAPE",
         provider: providerId,
     });
 }
 
-/** Ensure each path segment's realpath stays under root (blocks symlink escape). */
 async function assertNoSymlinkEscape(
     rootDir: string,
     absolutePath: string,
@@ -68,7 +94,7 @@ async function assertNoSymlinkEscape(
 
     const rel = relative(rootDir, absolutePath);
     if (rel.startsWith("..")) {
-        throw new StorageError(`Path escapes storage root: ${absolutePath}`, {
+        throw new StorageError(`Path escapes storage bucket: ${absolutePath}`, {
             code: "PATH_ESCAPE",
             provider: providerId,
         });
@@ -87,7 +113,6 @@ async function assertNoSymlinkEscape(
         } catch (error) {
             const code = (error as NodeJS.ErrnoException)?.code;
             if (code === "ENOENT") {
-                // Creating a new leaf — nearest existing ancestor already checked.
                 break;
             }
             throw error;
@@ -105,49 +130,87 @@ async function assertNoSymlinkEscape(
     }
 }
 
-/** Local filesystem provider (Node only). Ids use `fs:` prefix. */
-export function createLocalFsStorageProvider(input: LocalFsStorageProviderOptions): LocalFsStorageProvider {
-    const rootDir = resolve(input.rootDir.trim());
-    if (rootDir === "") {
-        throw new StorageConfigError("LocalFsStorageProviderOptions.rootDir is required", "localFs");
+function guardRuntime(provider: LocalFsStorageProvider): void {
+    if (provider.strictRuntimeDevice !== false) {
+        assertLocalFsRuntimeDevice(provider.id);
     }
-    const id = buildProviderId("localFs", input.id.trim());
-    const publicBase = input.publicBaseUrl?.replace(/\/$/, "");
+}
+
+type LocalFsProviderInternal = LocalFsStorageProvider & { strictRuntimeDevice: boolean };
+
+/** Local filesystem provider (Node only). Ids: `localFs:{deviceId}:{bucketToken}`. */
+export async function createLocalFsStorageProvider(
+    input: LocalFsStorageProviderOptions,
+): Promise<LocalFsStorageProvider> {
+    const rawBucket = input.bucket ?? input.rootDir;
+    if (rawBucket == null || rawBucket.trim() === "") {
+        throw new StorageConfigError("LocalFsStorageProviderOptions.bucket is required", "localFs");
+    }
+    const deviceId = input.deviceId?.trim();
+    if (deviceId == null || deviceId === "") {
+        throw new StorageConfigError("LocalFsStorageProviderOptions.deviceId is required", "localFs");
+    }
+
+    const bucket = normalizeLocalFsBucketSync(rawBucket);
+    await assertLocalFsBucketReady(bucket);
+
+    const derivedId = getStorageProviderId({ protocol: "localFs", deviceId, bucket });
+    const id = input.id?.trim() ? input.id.trim() : derivedId;
+    if (id !== derivedId) {
+        throw new StorageConfigError(
+            `LocalFs provider id does not match getStorageProviderId(localFs): got "${id}", expected "${derivedId}"`,
+            "localFs",
+        );
+    }
+    if (parseLocalFsProviderId(id)?.bucket !== bucket) {
+        throw new StorageConfigError("LocalFs provider id bucket token does not match bucket path", "localFs");
+    }
+
     const allowSymlinksOutsideRoot = input.allowSymlinksOutsideRoot === true;
+    const strictRuntimeDevice = input.strictRuntimeDevice !== false;
 
-    function resolvePath(uniqueName: string): string {
-        const objectKey = normalizeUniqueName(uniqueName);
-        const absolute = resolve(rootDir, objectKey);
-        assertInsideRoot(rootDir, absolute, id);
+    function bucketForOp(override?: string): string {
+        return override != null && override.trim() !== ""
+            ? normalizeLocalFsBucketSync(override)
+            : bucket;
+    }
+
+    function resolvePath(key: string, bucketOverride?: string): string {
+        const objectKey = normalizeUniqueName(key);
+        const root = bucketForOp(bucketOverride);
+        const absolute = resolve(root, objectKey.split("/").join(sep));
+        assertInsideRoot(root, absolute, id);
         return absolute;
     }
 
-    async function resolvePathSafe(uniqueName: string): Promise<string> {
-        const absolute = resolvePath(uniqueName);
+    async function resolvePathSafe(key: string, bucketOverride?: string): Promise<string> {
+        const absolute = resolvePath(key, bucketOverride);
+        const root = bucketForOp(bucketOverride);
         if (!allowSymlinksOutsideRoot) {
-            await assertNoSymlinkEscape(rootDir, absolute, id);
+            await assertNoSymlinkEscape(root, absolute, id);
         }
         return absolute;
     }
 
-    function objectLocator(uniqueName: string): string {
-        const objectKey = normalizeUniqueName(uniqueName);
-        if (publicBase) {
-            return `${publicBase}/${objectKey.split("/").map(encodeURIComponent).join("/")}`;
-        }
-        return resolvePath(objectKey);
+    function objectLocator(key: string, bucketOverride?: string): string {
+        const objectKey = normalizeUniqueName(key);
+        return encodeLocalFsLocator(bucketForOp(bucketOverride), objectKey);
     }
 
-    return {
+    const provider: LocalFsProviderInternal = {
         kind: "localFs",
         id,
-        rootDir,
+        deviceId,
+        bucket,
+        rootDir: bucket,
+        strictRuntimeDevice,
         resolvePath,
         objectLocator,
 
         async checkExist(params: CheckExistParams): Promise<CheckExistResult> {
-            const objectKey = normalizeUniqueName(params.uniqueName);
-            const absolute = await resolvePathSafe(objectKey);
+            guardRuntime(provider);
+            const ref = resolveLocalFsObjectRef(params.uniqueName, bucket, params.bucket);
+            const absolute = await resolvePathSafe(ref.key, ref.bucket);
             try {
                 const info = await stat(absolute);
                 if (!info.isFile()) {
@@ -157,14 +220,14 @@ export function createLocalFsStorageProvider(input: LocalFsStorageProviderOption
                     exists: true,
                     size: info.size,
                     lastModified: info.mtime,
-                    locator: objectLocator(objectKey),
+                    locator: ref.locator,
                 };
             } catch (error) {
                 const code = (error as NodeJS.ErrnoException)?.code;
                 if (code === "ENOENT") {
                     return { exists: false };
                 }
-                throw new StorageError(`LocalFs checkExist failed for ${objectKey}`, {
+                throw new StorageError(`LocalFs checkExist failed for ${ref.key}`, {
                     code: "CHECK_FAILED",
                     provider: id,
                     cause: error,
@@ -173,12 +236,13 @@ export function createLocalFsStorageProvider(input: LocalFsStorageProviderOption
         },
 
         async get(params: GetParams): Promise<GetResult> {
-            const objectKey = normalizeUniqueName(params.uniqueName);
-            const absolute = await resolvePathSafe(objectKey);
+            guardRuntime(provider);
+            const ref = resolveLocalFsObjectRef(params.uniqueName, bucket, params.bucket);
+            const absolute = await resolvePathSafe(ref.key, ref.bucket);
             try {
                 const info = await stat(absolute);
                 if (!info.isFile()) {
-                    throw new StorageNotFoundError(objectKey, id);
+                    throw new StorageNotFoundError(ref.key, id);
                 }
                 const { dest, existingSize } = await prepareDestFile(params.destLocator, {
                     overwrite: params.overwrite,
@@ -192,7 +256,7 @@ export function createLocalFsStorageProvider(input: LocalFsStorageProviderOption
                 ) {
                     params.onProgress?.({ phase: "download", transferred: info.size, total: info.size });
                     return {
-                        uniqueName: objectKey,
+                        uniqueName: ref.key,
                         destLocator: dest,
                         size: info.size,
                     };
@@ -200,7 +264,7 @@ export function createLocalFsStorageProvider(input: LocalFsStorageProviderOption
                 await copyFileStream(absolute, dest);
                 params.onProgress?.({ phase: "download", transferred: info.size, total: info.size });
                 return {
-                    uniqueName: objectKey,
+                    uniqueName: ref.key,
                     destLocator: dest,
                     size: info.size,
                 };
@@ -210,9 +274,9 @@ export function createLocalFsStorageProvider(input: LocalFsStorageProviderOption
                 }
                 const code = (error as NodeJS.ErrnoException)?.code;
                 if (code === "ENOENT") {
-                    throw new StorageNotFoundError(objectKey, id);
+                    throw new StorageNotFoundError(ref.key, id);
                 }
-                throw new StorageError(`LocalFs get failed for ${objectKey}`, {
+                throw new StorageError(`LocalFs get failed for ${ref.key}`, {
                     code: "GET_FAILED",
                     provider: id,
                     cause: error,
@@ -221,13 +285,14 @@ export function createLocalFsStorageProvider(input: LocalFsStorageProviderOption
         },
 
         async create(params: CreateParams): Promise<CreateResult> {
-            const objectKey = normalizeUniqueName(params.uniqueName);
-            const absolute = await resolvePathSafe(objectKey);
+            guardRuntime(provider);
+            const ref = resolveLocalFsObjectRef(params.uniqueName, bucket, params.bucket);
+            const absolute = await resolvePathSafe(ref.key, ref.bucket);
             try {
                 if (params.upsert === false) {
                     try {
                         await access(absolute);
-                        throw new StorageError(`Object already exists: ${objectKey}`, {
+                        throw new StorageError(`Object already exists: ${ref.key}`, {
                             code: "ALREADY_EXISTS",
                             provider: id,
                         });
@@ -253,7 +318,7 @@ export function createLocalFsStorageProvider(input: LocalFsStorageProviderOption
                             ? (p) => params.onProgress?.({ ...p, phase: "upload" })
                             : undefined,
                         provider: id,
-                        uniqueName: objectKey,
+                        uniqueName: ref.key,
                         allowPrivateNetwork: params.allowPrivateNetwork === true,
                     });
                     size = downloaded.size;
@@ -265,8 +330,8 @@ export function createLocalFsStorageProvider(input: LocalFsStorageProviderOption
                 }
 
                 return {
-                    uniqueName: objectKey,
-                    locator: objectLocator(objectKey),
+                    uniqueName: ref.key,
+                    locator: ref.locator,
                     size,
                     contentType: params.contentType,
                 };
@@ -274,7 +339,7 @@ export function createLocalFsStorageProvider(input: LocalFsStorageProviderOption
                 if (error instanceof StorageError) {
                     throw error;
                 }
-                throw new StorageError(`LocalFs create failed for ${objectKey}`, {
+                throw new StorageError(`LocalFs create failed for ${ref.key}`, {
                     code: "CREATE_FAILED",
                     provider: id,
                     cause: error,
@@ -283,12 +348,13 @@ export function createLocalFsStorageProvider(input: LocalFsStorageProviderOption
         },
 
         async delete(params: DeleteParams): Promise<void> {
-            const objectKey = normalizeUniqueName(params.uniqueName);
-            const absolute = await resolvePathSafe(objectKey);
+            guardRuntime(provider);
+            const ref = resolveLocalFsObjectRef(params.uniqueName, bucket, params.bucket);
+            const absolute = await resolvePathSafe(ref.key, ref.bucket);
             try {
                 await rm(absolute, { force: true });
             } catch (error) {
-                throw new StorageError(`LocalFs delete failed for ${objectKey}`, {
+                throw new StorageError(`LocalFs delete failed for ${ref.key}`, {
                     code: "DELETE_FAILED",
                     provider: id,
                     cause: error,
@@ -298,14 +364,16 @@ export function createLocalFsStorageProvider(input: LocalFsStorageProviderOption
 
         async probe() {
             try {
-                await access(rootDir);
-                return { ok: true as const, detail: { rootDir } };
+                await access(bucket);
+                return { ok: true as const, detail: { bucket, deviceId, id } };
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error);
                 return { ok: false as const, error: message };
             }
         },
     };
+
+    return provider;
 }
 
 /** @deprecated Prefer provider.create({ uniqueName, sourceLocator }). */

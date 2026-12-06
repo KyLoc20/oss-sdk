@@ -22,6 +22,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { normalizeUniqueName } from "../../core/body.js";
 import { StorageConfigError, StorageError, StorageNotFoundError } from "../../core/errors.js";
+import { normalizeR2BucketName } from "../../core/normalize-bucket.js";
 import { downloadUrlToFile } from "../../core/http.js";
 import { assertSourceFilePath, isHttpUrl, prepareDestFile } from "../../core/path-io.js";
 import { withRetry } from "../../core/retry.js";
@@ -153,12 +154,14 @@ export function createR2StorageProvider(input: R2StorageProviderOptions): R2Stor
     if (!input.accessKeyId?.trim() || !input.secretAccessKey?.trim()) {
         throw new StorageConfigError("R2 accessKeyId and secretAccessKey are required", "r2");
     }
-    const bucket = input.bucket?.trim();
-    if (!bucket) {
+    let bucket: string;
+    try {
+        bucket = normalizeR2BucketName(input.bucket ?? "");
+    } catch (error) {
+        if (error instanceof StorageConfigError) {
+            throw error;
+        }
         throw new StorageConfigError("R2StorageProviderOptions.bucket is required", "r2");
-    }
-    if (bucket.includes("/")) {
-        throw new StorageConfigError("R2 bucket name must not contain '/'", "r2");
     }
 
     const id = buildProviderId("r2", input.id.trim());

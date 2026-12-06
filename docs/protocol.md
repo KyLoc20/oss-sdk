@@ -1,20 +1,19 @@
 ﻿# oss-sdk protocol
 
-> **Maintenance rule:** If you change the `StorageProvider` contract, provider kind / id, uniqueName / locator format, remoteFs HTTP paths or semantics, or error codes, **update this document**. The source of truth is `src/types/` and each provider.
+> **Maintenance rule:** If you change the `StorageProvider` contract, provider kind / id, uniqueName / locator format, or error codes, **update this document**. The source of truth is `src/types/` and each provider.
 
 ---
 
 ## 1. Goals and scope
 
-This SDK gives one API for object storage on many backends. It supports resume, concurrency, retry, proxy, and sharding. The public API is `checkExist` / `get` / `create` / `delete`, plus discovery helpers `getStorageProviderId` / `verifyStorageProvider`.
+This SDK gives one API for object storage backends. The public API is `checkExist` / `get` / `create` / `delete`, plus discovery helpers `getStorageProviderId` / `verifyStorageProvider`.
 
 | Kind | Meaning | Runtime |
 |------|---------|---------|
-| `localFs` | Local sandbox directory (Node `fs`) | `oss-sdk/node` |
-| `remoteFs` | Peer upload-service sandbox HTTP API | Main entry |
-| `r2` | Cloudflare R2 (S3-compatible) | Main entry |
+| `localFs` | Local bucket directory (Node `fs`, 落盘) | `@kyloc20/oss-sdk/node` |
+| `r2` | Cloudflare R2 (S3-compatible) | `@kyloc20/oss-sdk` |
 
-**Not supported yet:** `telegram`, and a shared Bucket abstraction. The r2 provider can expose bucket helper methods.
+**Not supported yet:** `telegram`, `remoteFs` (removed from public exports).
 
 ---
 
@@ -22,256 +21,202 @@ This SDK gives one API for object storage on many backends. It supports resume, 
 
 | Term | Meaning |
 |------|---------|
-| **provider** | A registered storage instance (`kind` + full `id`) |
-| **uniqueName** | Caller-unique name; path providers map it to an object key |
-| **locator** | Lookup string: absolute local path, HTTP URL, or opaque `r2:{bucket}/{key}` |
+| **provider** | Registered storage instance id (`kind` + derived id) |
+| **bucket** | Namespace root for all kinds: localFs absolute directory path; r2 S3 bucket name. Normalized at provider init and in `getStorageProviderId`. |
+| **uniqueName** | Object key within the bucket (caller-supplied; normalized) |
+| **locator** | Opaque SDK string for persistence: `localFs:…` or `r2:…` |
+| **deviceId** | localFs only: caller-supplied id segment (usually hostname), part of provider id |
 
 For `get`, **destLocator (v1) must be an absolute file path** (not a directory).
 
-### 2.1 Trust boundary (security)
+### 2.1 localFs access model
+
+- **No authentication.** A `localFs:` locator is not a capability token.
+- Holding a locator does **not** guarantee the current runtime can read bytes (wrong machine, missing path, permissions). Fail with normal storage errors (`NOT_FOUND`, `GET_FAILED`, etc.).
+- Before I/O, the SDK checks **provider id `deviceId` matches this machine’s hostname** (Windows: case-insensitive) unless `strictRuntimeDevice: false` (used by `verifyStorageProvider`).
+
+### 2.2 Trust boundary (security)
 
 | Input | Rule |
 |-------|------|
-| `uniqueName` | Do not allow `..` or empty segments. localFs also checks the root and rejects symlink escape by default. |
+| `uniqueName` | No `..` or empty segments. localFs checks bucket root and rejects symlink escape by default. |
 | `sourceLocator` (local path) | **Do not** pass untrusted user input (arbitrary file read). |
-| `sourceLocator` (http/s) | Default **SSRF protection** (reject private / link-local / metadata; follow redirects and re-check). Set `allowPrivateNetwork: true` to disable. |
+| `sourceLocator` (http/s) | Default **SSRF protection**. Set `allowPrivateNetwork: true` to disable. |
 | `destLocator` | **Do not** pass untrusted user input (arbitrary file write). |
-| `proxyUrl` | Allow only `http:` / `https:`. Do not expose this to untrusted callers. |
+| `proxyUrl` | Allow only `http:` / `https:`. |
 
-The `example/` demo server binds to `127.0.0.1` by default. To use R2 keys from `.env`, set `EXAMPLE_ALLOW_R2=1`. `useEnvCredentials` must be set to true. Then endpoint and keys always come from `.env`.
+The `example/` demo server binds to `127.0.0.1` by default. To use R2 keys from `.env`, set `EXAMPLE_ALLOW_R2=1`.
 
 ---
 
 ## 3. Provider ID
 
-| Family | Prefix | Example | kind |
-|--------|--------|---------|------|
-| `fs` | `fs:` | `fs:windows-storage:HOST`, `fs:149.28.16.125` | `localFs` or `remoteFs` |
-| `r2` | `r2:` | **`r2:{accountId}:{bucket}`** (service-wide; **must not** contain `/`) | `r2` |
+| Kind | Id form | Example |
+|------|---------|---------|
+| `localFs` | `localFs:{deviceId}:{bucketToken}` | `localFs:DESKTOP-K32MS2Q:D%3A/upload-service/data/cache` |
+| `r2` | `r2:{accountId}:{bucket}` | `r2:acct123:video` |
 
-- `localFs` and `remoteFs` share the `fs:` prefix. The factory sets the kind.
-- Object locator `r2:{bucket}/{key}` **is not** a provider id (it contains `/`).
-- `accountId` and `bucket` segments must not contain `:` or `/`.
+- `deviceId` and r2 `accountId` / `bucket` segments must not contain raw `:` or `/`.
+- `bucketToken` for localFs = `encodeURIComponent(canonicalBucket)` — **same encoding** as the bucket segment in object locators.
+- Object locators (`localFs:…/key`, `r2:bucket/key`) are **not** provider ids.
 
-Helpers: `buildProviderId`, `parseProviderId`, `encodeR2Locator` / `parseR2Locator`, **`getStorageProviderId`**, **`verifyStorageProvider`**.
+Helpers: `getStorageProviderId`, `verifyStorageProvider`, `encodeLocalFsLocator` / `parseLocalFsLocator`, `encodeR2Locator` / `parseR2Locator`, `normalizeBucket`.
 
-### 3.1 `getStorageProviderId` / `verifyStorageProvider`
+### 3.1 `getStorageProviderId`
 
-| API | Role |
-|-----|------|
-| `getStorageProviderId({ protocol, … })` | Build a unified `StorageProviderId` from protocol fields |
-| `verifyStorageProvider({ protocol, … })` | Check if the config is reachable; returns `{ ok, providerId?, error?, detail? }` |
-
-`protocol`: `'r2' | 'local-fs' | 'remote-fs'` (discovery layer uses hyphens).
-
-| protocol | getStorageProviderId fields | Result | verify |
-|----------|-----------------------------|--------|--------|
-| `r2` | `accountId`, `bucket` | `r2:{accountId}:{bucket}` | Also needs `accessKeyId`, `secretAccessKey` (optional `endpoint` / `region`); HeadBucket / `probe` |
-| `local-fs` | — | Not implemented (throws) | Not implemented (`ok: false`) |
-| `remote-fs` | — | Not implemented (throws) | Not implemented (`ok: false`) |
+| protocol | Fields | Result |
+|----------|--------|--------|
+| `r2` | `accountId`, `bucket` | `r2:{accountId}:{bucket}` after `normalizeBucket("r2", …)` |
+| `localFs` | `deviceId`, `bucket` | `localFs:{deviceId}:{encodeURIComponent(canonicalBucket)}` after `normalizeBucket("localFs", …)` |
 
 ```ts
 import { getStorageProviderId, verifyStorageProvider } from "@kyloc20/oss-sdk";
 
-const providerId = getStorageProviderId({
+const r2Id = getStorageProviderId({
   protocol: "r2",
   accountId: "…",
   bucket: "video",
 });
-// → "r2:…:video"
 
-const check = await verifyStorageProvider({
-  protocol: "r2",
-  accountId: "…",
-  bucket: "video",
-  accessKeyId: "…",
-  secretAccessKey: "…",
+const localId = getStorageProviderId({
+  protocol: "localFs",
+  deviceId: "DESKTOP-K32MS2Q",
+  bucket: "D:/upload-service/data/cache",
 });
-// → { ok: true, protocol: "r2", providerId, detail? }
 ```
+
+### 3.2 `verifyStorageProvider`
+
+| protocol | Required | Behavior |
+|----------|----------|----------|
+| `r2` | `accountId`, `bucket`, keys | Normalize bucket → id → HeadBucket / probe |
+| `localFs` | `deviceId`, `bucket` | Normalize bucket → assert directory writable → create provider (`strictRuntimeDevice: false`) → probe |
 
 ---
 
-## 4. Shared contract `StorageProvider`
+## 4. Bucket normalization
 
-Core APIs **always take an object** (no positional argument lists).
+All providers require a valid **canonical bucket** at initialization.
 
-| Method | Param type | Semantics |
-|--------|------------|-----------|
-| `checkExist(params)` | `CheckExistParams` | ≈ HeadObject; missing object returns `{ exists: false }`, does not throw |
-| `get(params)` | `GetParams` | ≈ GetObject → write to an absolute local file path |
-| `create(params)` | `CreateParams` | ≈ PutObject; source is a local file path or `http(s)` URL |
-| `delete(params)` | `DeleteParams` | ≈ DeleteObject; missing object counts as success |
-| `probe()` | — | Optional connectivity check |
+| Kind | Function | Rules |
+|------|----------|-------|
+| `r2` | `normalizeBucket("r2", raw)` | trim; no `:` or `/` |
+| `localFs` | `normalizeBucket("localFs", raw)` | `resolve` absolute path; `\` → `/`; Windows drive upper-case; trim trailing `/` (except root) |
+| `localFs` init | `assertLocalFsBucketReady(canonical)` | path exists, is directory, writable |
 
-Required fields:
+Per-call `bucket?` overrides use the same normalizers.
 
-| Method | Required |
-|--------|----------|
-| checkExist | `uniqueName` |
+---
+
+## 5. Shared contract `StorageProvider`
+
+| Method | Required fields |
+|--------|-----------------|
+| checkExist | `uniqueName` (key or locator) |
 | get | `uniqueName`, `destLocator` |
 | create | `uniqueName`, `sourceLocator` |
 | delete | `uniqueName` |
 
-`StorageClient` also requires `provider` (full id or unique kind):
+Optional **`bucket?`** on all methods: override the provider default bucket.
 
-```ts
-await client.create({
-  provider: "localFs",
-  uniqueName: "feed/a.jpg",
-  sourceLocator: "D:/inbox/a.jpg",
-  contentType: "image/jpeg",
-});
-```
+`StorageClient` calls also require **`provider`** (full id or unique kind when a single instance is registered).
 
-### 4.1 uniqueName normalization (path providers)
+### 5.1 uniqueName normalization
 
-1. Trim, replace `\` with `/`, remove leading `/`
+1. Trim, `\` → `/`, strip leading `/`
 2. Reject empty segments and `..`
-3. Empty string is invalid
 
-r2: the param can be a uniqueName (relative to the default bucket) or an opaque locator `r2:{bucket}/{key}`.
+Params may pass an opaque **locator** instead of a bare key; providers parse locator and honor optional `bucket?` override.
 
-### 4.2 CreateResult.locator
+### 5.2 CreateResult.locator
 
 | Provider | locator |
 |----------|---------|
-| localFs | `publicBaseUrl` + path, else absolute path |
-| remoteFs | `{baseUrl}{apiRoot}/download?path={key}` |
+| localFs | `localFs:{bucketToken}/{key}` |
 | r2 | `r2:{bucket}/{key}` |
-
-### 4.3 Cross-cutting options
-
-| Capability | Notes |
-|------------|-------|
-| retry | Exponential backoff at shard / request level |
-| concurrency | Parallel shard count for upload / download |
-| resume | Download: Range resume from local bytes. Upload session resume in v1 may be shard retry only. |
-| proxyUrl | Instance default + per-call override (remoteFs; needs optional `undici`) |
-| sharding | Large objects use multipart / remoteFs chunk |
-
----
-
-## 5. Registry
-
-`createStorageClient` / `StorageProviderRegistry`:
-
-1. Primary key is `provider.id`
-2. `resolve`: match exact id first; else if that kind has one instance, you may pass the kind
-3. Else `UNKNOWN_PROVIDER`
 
 ---
 
 ## 6. localFs
 
-Config: `rootDir`, `id` (`fs:…`), optional `publicBaseUrl`.
+### 6.1 Init
+
+```ts
+import { hostname } from "node:os";
+import { createLocalFsStorageProvider } from "@kyloc20/oss-sdk/node";
+import { getStorageProviderId } from "@kyloc20/oss-sdk";
+
+const bucket = "D:/data/cache";
+const deviceId = hostname();
+const id = getStorageProviderId({ protocol: "localFs", deviceId, bucket });
+
+const provider = await createLocalFsStorageProvider({ deviceId, bucket, id });
+```
+
+`createLocalFsStorageProvider` is **async**: it normalizes bucket, checks the directory, derives/validates `id`, then returns the provider.
+
+### 6.2 Operations
 
 | Operation | Behavior |
 |-----------|----------|
-| checkExist | `stat` |
-| get | Copy to dest absolute path |
-| create | Write into root from local path or URL; `upsert: false` rejects overwrite |
+| checkExist | `stat` under `bucket/key` |
+| get | Copy file to `destLocator` |
+| create | Write from local path or URL; returns `localFs:` locator |
 | delete | `rm` force |
-| probe | root is reachable |
+| probe | bucket reachable |
 
-Paths must stay under `rootDir`, or the call returns `PATH_ESCAPE`.
+Paths must stay under the resolved bucket root → `PATH_ESCAPE`.
 
 ---
 
-## 7. remoteFs
-
-Peer upload-service sandbox HTTP API.
+## 7. r2
 
 ### 7.1 Config
 
-| Field | Notes |
-|-------|-------|
-| `baseUrl` | origin |
-| `id` | `fs:…` |
-| `apiRoot` | Default `/v0/upload/file`; TEMP `/v0/upload/temp` |
-| `chunkThresholdBytes` | Default 8 MiB |
-| `chunkSize` | Default 4 MiB |
-| `proxyUrl` | Optional |
+`id`, `bucket` (normalized), credentials, optional `endpoint` / `region`.
 
-### 7.2 HTTP (relative to `apiRoot`)
-
-| Operation | Method | Path |
-|-----------|--------|------|
-| download / HEAD | GET/HEAD | `/download?path=` |
-| mkdir | POST | `/mkdir` |
-| rename | POST | `/rename` |
-| delete | POST | `/delete` body `{ relativePaths }` |
-| upload | POST | `/upload?relativePath=` multipart `files` |
-| chunk init | POST | `/upload/chunk/init` |
-| chunk part | PUT | `/upload/chunk/{uploadId}/{partIndex}` |
-| chunk complete | POST | `/upload/chunk/{uploadId}/complete` |
-| chunk abort | DELETE | `/upload/chunk/{uploadId}` |
-| root | GET | `/root` |
-
-`create`: small files use multipart; large files use chunk (parts may run in parallel) → rename to the target key.
-
----
-
-## 8. r2
-
-### 8.1 Config
-
-`id` (`r2:name`), `bucket`, `accessKeyId`, `secretAccessKey`, `accountId` or `endpoint`; optional `region` (default `auto`).
-
-### 8.2 Locator
+### 7.2 Locator
 
 ```
 r2:{bucket}/{key}
 ```
 
-`encodeR2Locator` / `parseR2Locator`. The key may contain `/`. The bucket must not contain `/`.
+### 7.3 Bucket helpers (r2 only)
 
-### 8.3 Behavior
-
-| Operation | S3 API |
-|-----------|--------|
-| checkExist | HeadObject |
-| get | GetObject (supports Range resume) |
-| create | PutObject or CreateMultipartUpload + UploadPart + Complete |
-| delete | DeleteObject |
-
-### 8.4 Bucket helpers (not part of the shared contract)
-
-`createBucket` / `deleteBucket` / `headBucket` / `listBuckets` — only on the r2 provider instance.
+`createBucket` / `deleteBucket` / `headBucket` / `listBuckets` on the r2 provider instance.
 
 ---
 
-## 9. Parcel adapter
+## 8. Parcel adapter
 
-`createParcelUploadAdapter(provider)`: write memory to a temp file, then `create`; `url` = `CreateResult.locator`.
+`createParcelUploadAdapter(provider)`: temp file + `create`; `url` = `CreateResult.locator`.
 
 ---
 
-## 10. Error codes
+## 9. Error codes
 
 | code | When |
 |------|------|
 | `UNKNOWN_PROVIDER` | Cannot resolve |
 | `NOT_FOUND` | get source missing |
 | `CONFIG` | Invalid config / params |
+| `DEVICE_MISMATCH` | localFs provider deviceId ≠ runtime hostname |
 | `CHECK_FAILED` / `GET_FAILED` / `CREATE_FAILED` / `DELETE_FAILED` | Operation failed |
 | `PATH_ESCAPE` | localFs path escape |
-| `ALREADY_EXISTS` | upsert / overwrite conflict |
-| `RESUME_INVALID` | Invalid resume state |
+| `ALREADY_EXISTS` | upsert conflict |
 | `STORAGE_ERROR` | Generic |
 
 ---
 
-## 11. Operation telemetry
+## 10. Operation telemetry
 
-See **[telemetry.md](./telemetry.md)** (`OSS_SDK_TELEMETRY_ON` / `OSS_SDK_TELEMETRY_DIR`; Client facade + `verifyStorageProvider` instrumentation).
+See **[telemetry.md](./telemetry.md)** (`OSS_SDK_TELEMETRY_ON` / `OSS_SDK_TELEMETRY_DIR`).
 
 ---
 
-## 12. Change checklist
+## 11. Change checklist
 
 - [ ] Update this document
 - [ ] Update `src/types/`
-- [ ] Update each provider and run typecheck / build
-- [ ] Keep README examples in sync
-- [ ] If telemetry changes: update [telemetry.md](./telemetry.md)
+- [ ] Update each provider and run `pnpm verify`
+- [ ] Keep README / example in sync

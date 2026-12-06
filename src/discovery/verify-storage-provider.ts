@@ -1,3 +1,5 @@
+import { assertLocalFsBucketReady, normalizeBucket } from "../core/normalize-bucket.js";
+import { createLocalFsStorageProvider } from "../providers/local-fs/local-fs-provider.js";
 import { createR2StorageProvider } from "../providers/r2/r2-provider.js";
 import {
     clipCostMs,
@@ -19,12 +21,61 @@ async function verifyStorageProviderInner(
 ): Promise<VerifyStorageProviderResult> {
     const protocol = params.protocol;
 
-    if (protocol === "local-fs" || protocol === "remote-fs") {
-        return {
-            ok: false,
-            protocol,
-            error: `verifyStorageProvider: protocol "${protocol}" is not implemented yet`,
-        };
+    if (protocol === "localFs") {
+        let providerId: string;
+        let bucket: string;
+        try {
+            bucket = normalizeBucket("localFs", params.bucket);
+            providerId = getStorageProviderId({
+                protocol: "localFs",
+                deviceId: params.deviceId,
+                bucket,
+            });
+            await assertLocalFsBucketReady(bucket);
+        } catch (error) {
+            return {
+                ok: false,
+                protocol: "localFs",
+                error: error instanceof Error ? error.message : String(error),
+            };
+        }
+
+        try {
+            const provider = await createLocalFsStorageProvider({
+                deviceId: params.deviceId.trim(),
+                bucket,
+                id: providerId,
+                strictRuntimeDevice: false,
+            });
+            const probe = await provider.probe?.();
+            if (probe == null || !probe.ok) {
+                return {
+                    ok: false,
+                    protocol: "localFs",
+                    providerId,
+                    bucket,
+                    error: probe?.error ?? "localFs probe failed",
+                };
+            }
+            return {
+                ok: true,
+                protocol: "localFs",
+                providerId,
+                bucket,
+                detail:
+                    probe.detail != null && typeof probe.detail === "object"
+                        ? (probe.detail as Record<string, unknown>)
+                        : { deviceId: params.deviceId.trim() },
+            };
+        } catch (error) {
+            return {
+                ok: false,
+                protocol: "localFs",
+                providerId,
+                bucket,
+                error: error instanceof Error ? error.message : String(error),
+            };
+        }
     }
 
     if (protocol !== "r2") {
@@ -36,11 +87,13 @@ async function verifyStorageProviderInner(
     }
 
     let providerId: string;
+    let bucket: string;
     try {
+        bucket = normalizeBucket("r2", params.bucket);
         providerId = getStorageProviderId({
             protocol: "r2",
             accountId: params.accountId,
-            bucket: params.bucket,
+            bucket,
         });
     } catch (error) {
         return {
@@ -60,12 +113,12 @@ async function verifyStorageProviderInner(
             ok: false,
             protocol: "r2",
             providerId,
+            bucket,
             error: error instanceof Error ? error.message : String(error),
         };
     }
 
     const accountId = String(params.accountId).trim();
-    const bucket = String(params.bucket).trim();
     const endpoint = typeof params.endpoint === "string" ? params.endpoint.trim() : undefined;
     const region = typeof params.region === "string" && params.region.trim() !== "" ? params.region.trim() : "auto";
 
@@ -85,6 +138,7 @@ async function verifyStorageProviderInner(
                 ok: false,
                 protocol: "r2",
                 providerId,
+                bucket,
                 error: "r2 provider has no probe()",
             };
         }
@@ -93,6 +147,7 @@ async function verifyStorageProviderInner(
                 ok: false,
                 protocol: "r2",
                 providerId,
+                bucket,
                 error: probe.error,
                 detail: { bucket, accountId },
             };
@@ -101,6 +156,7 @@ async function verifyStorageProviderInner(
             ok: true,
             protocol: "r2",
             providerId,
+            bucket,
             detail: {
                 bucket,
                 accountId,
@@ -114,6 +170,7 @@ async function verifyStorageProviderInner(
             ok: false,
             protocol: "r2",
             providerId,
+            bucket,
             error: error instanceof Error ? error.message : String(error),
         };
     }
@@ -121,9 +178,6 @@ async function verifyStorageProviderInner(
 
 /**
  * Check whether a StorageProvider configuration is reachable.
- *
- * Currently only `protocol: "r2"` is implemented (HeadBucket / probe).
- * `local-fs` / `remote-fs` return `{ ok: false, error: "not implemented" }`.
  * Telemetry: docs/telemetry.md (`op: verify`).
  */
 export async function verifyStorageProvider(

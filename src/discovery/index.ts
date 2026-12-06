@@ -1,3 +1,9 @@
+export {
+    assertLocalFsBucketReady,
+    normalizeBucket,
+    normalizeLocalFsBucketSync,
+    normalizeR2BucketName,
+} from "../core/normalize-bucket.js";
 export { getStorageProviderId } from "./get-storage-provider-id.js";
 export type {
     GetStorageProviderIdParams,

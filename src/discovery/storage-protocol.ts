@@ -1,5 +1,5 @@
-/** Wire / discovery protocol ids (hyphenated). Maps to provider kinds. */
-export type StorageProtocol = "r2" | "local-fs" | "remote-fs";
+/** Wire protocol ids for discovery. Maps to provider kinds. */
+export type StorageProtocol = "r2" | "localFs";
 
 export type GetStorageProviderIdParams =
     | {
@@ -8,10 +8,9 @@ export type GetStorageProviderIdParams =
           bucket: string;
       }
     | {
-          protocol: "local-fs";
-      }
-    | {
-          protocol: "remote-fs";
+          protocol: "localFs";
+          deviceId: string;
+          bucket: string;
       };
 
 export type VerifyStorageProviderParams =
@@ -26,17 +25,18 @@ export type VerifyStorageProviderParams =
           region?: string;
       }
     | {
-          protocol: "local-fs";
-      }
-    | {
-          protocol: "remote-fs";
+          protocol: "localFs";
+          deviceId: string;
+          bucket: string;
       };
 
 export interface VerifyStorageProviderResult {
     ok: boolean;
     protocol: StorageProtocol;
-    /** Set when id can be derived (r2). */
+    /** Set when id can be derived. */
     providerId?: string;
+    /** Canonical bucket (r2 name or localFs absolute path). */
+    bucket?: string;
     /** Human-readable failure. */
     error?: string;
     /** Optional probe detail (e.g. endpoint). */

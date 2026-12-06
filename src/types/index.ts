@@ -22,6 +22,19 @@ export type {
 } from "./storage.types.js";
 export { createUploadTracker } from "./storage.types.js";
 export {
+    buildLocalFsProviderId,
+    decodeLocalFsBucketToken,
+    encodeLocalFsBucketToken,
+    encodeLocalFsLocator,
+    isLocalFsObjectLocator,
+    isLocalFsStorageProviderId,
+    LOCAL_FS_LOCATOR_PREFIX,
+    LOCAL_FS_PROVIDER_PREFIX,
+    parseLocalFsLocator,
+    parseLocalFsProviderId,
+    resolveLocalFsObjectRef,
+} from "./local-fs-locator.js";
+export {
     buildProviderId,
     encodeR2Locator,
     FS_STORAGE_PREFIX,

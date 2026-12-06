@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `localFs`: `getStorageProviderId({ protocol: "localFs", deviceId, bucket })`, bucket normalization, opaque locators `localFs:{bucketToken}/{key}` (`bucketToken` = `encodeURIComponent(canonicalBucket)`).
+- `verifyStorageProvider` for `protocol: "localFs"`.
+- Discovery exports: `normalizeBucket`, `encodeLocalFsLocator`, `parseLocalFsLocator`, etc.
+
+### Changed
+
+- `createLocalFsStorageProvider` is **async**; requires `deviceId` + `bucket`; provider id `localFs:{deviceId}:{bucketToken}`.
+- `bucket?` on all storage params applies to every kind (not r2-only).
+- Public package entry no longer exports `remoteFs` (implementation retained privately).
+
 ## 0.1.2 — 2026-11-15
 
 ### Fixed

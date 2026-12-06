@@ -15,6 +15,7 @@ import { config as loadEnv } from "dotenv";
 import { mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { tmpdir } from "node:os";
+import { hostname } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createR2StorageProvider, createStorageClient } from "@kyloc20/oss-sdk";
@@ -52,9 +53,9 @@ if (hasR2EnvSecrets() && !ALLOW_R2_ENV) {
 await mkdir(STORAGE_ROOT, { recursive: true });
 await mkdir(DOWNLOAD_ROOT, { recursive: true });
 
-const localFs = createLocalFsStorageProvider({
-    rootDir: STORAGE_ROOT,
-    id: "fs:example-local",
+const localFs = await createLocalFsStorageProvider({
+    deviceId: hostname(),
+    bucket: STORAGE_ROOT,
 });
 const localClient = createStorageClient({ providers: [localFs] });
 
@@ -303,7 +304,7 @@ app.get("/api/local-fs/meta", async (_req, res) => {
     const probe = (await localFs.probe?.()) ?? { ok: true, detail: { skipped: true } };
     res.json({
         ok: true,
-        provider: { kind: localFs.kind, id: localFs.id, rootDir: "(local demo sandbox)" },
+        provider: { kind: localFs.kind, id: localFs.id, bucket: localFs.bucket },
         probe: probe.ok ? { ok: true } : probe,
     });
 });

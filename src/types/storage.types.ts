@@ -11,7 +11,7 @@ export interface Progress {
 
 export interface CheckExistParams {
     uniqueName: string;
-    /** Override default bucket (r2 only). */
+    /** Override provider default bucket (normalized per kind). */
     bucket?: string;
     signal?: AbortSignal;
 }
@@ -43,7 +43,7 @@ export interface GetParams {
     /** Continue from existing dest byte length when server supports Range. Default true. */
     resume?: boolean;
     onProgress?: (p: Progress) => void;
-    /** Override default bucket (r2 only). */
+    /** Override provider default bucket (normalized per kind). */
     bucket?: string;
 }
 
@@ -67,7 +67,7 @@ export interface CreateParams {
     contentType?: string;
     /** Overwrite existing object. Default true. */
     upsert?: boolean;
-    /** Override default bucket (r2 only). */
+    /** Override provider default bucket (normalized per kind). */
     bucket?: string;
     /** HTTP(S) proxy only; validated scheme. Do not expose to untrusted callers. */
     proxyUrl?: string;
@@ -87,8 +87,7 @@ export interface CreateResult {
     uniqueName: string;
     /**
      * Retrievable locator for later checkExist / get / delete.
-     * - localFs: absolute path or public URL
-     * - remoteFs: download URL
+     * - localFs: opaque `localFs:{bucketToken}/{key}`
      * - r2: opaque `r2:{bucket}/{key}`
      */
     locator: string;
@@ -100,7 +99,7 @@ export interface CreateResult {
 
 export interface DeleteParams {
     uniqueName: string;
-    /** Override default bucket (r2 only). */
+    /** Override provider default bucket (normalized per kind). */
     bucket?: string;
     signal?: AbortSignal;
 }

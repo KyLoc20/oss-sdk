@@ -1,7 +1,7 @@
 {
   "name": "@kyloc20/oss-sdk",
   "version": "0.1.2",
-  "description": "Multi-provider object storage SDK (localFs, remoteFs, r2)",
+  "description": "Multi-provider object storage SDK (localFs, r2)",
   "license": "MIT",
   "author": "KyLoc20",
   "homepage": "https://github.com/KyLoc20/oss-sdk#readme",

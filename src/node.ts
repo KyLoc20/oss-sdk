@@ -9,3 +9,4 @@ export {
     type LocalFsStorageProvider,
     type LocalFsStorageProviderOptions,
 } from "./providers/local-fs/index.js";
+export { runtimeDeviceName, deviceNamesMatch } from "./providers/local-fs/local-fs-device.js";
