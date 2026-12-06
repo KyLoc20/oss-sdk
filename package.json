@@ -1,6 +1,6 @@
 {
   "name": "@kyloc20/oss-sdk",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Multi-provider object storage SDK (localFs, r2)",
   "license": "MIT",
   "author": "KyLoc20",
