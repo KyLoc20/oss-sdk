@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { OSS_SDK_VERSION } from "../sdk-version.generated.js";
 import { resolveOssSdkTelemetryConfig } from "./config.js";
 import { getOssSdkTelemetryBufferState, takeOssSdkTelemetryEvents } from "./buffer.js";
 import type { OssSdkTelemetryFilePayload } from "./types.js";
 
-/** Keep in sync with package.json version (see scripts/check-sdk-version.mjs). */
-export const OSS_SDK_VERSION = "0.1.2";
+export { OSS_SDK_VERSION };
 
 function hash6(content: string): string {
     return createHash("sha256").update(content, "utf8").digest("hex").slice(0, 6);

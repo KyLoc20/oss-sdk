@@ -133,7 +133,7 @@ Same-millisecond flushes are separated by `hash6`.
 | Field | Notes |
 |-------|-------|
 | `flushedAt` | Same as file-name `flushTs` |
-| `sdkVersion` | Release version |
+| `sdkVersion` | Release version from `package.json` via `src/sdk-version.generated.ts` |
 | `droppedBeforeFlush` | Dropped count before this flush (after a successful write, phase 1 sets `buffer.dropped` to 0) |
 | `events` | Events in this batch |
 

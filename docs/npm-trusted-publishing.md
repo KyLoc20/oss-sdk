@@ -173,9 +173,9 @@ Community and npm issues: **OIDC alone for a brand-new package name** often fail
 
 After OIDC, update **Publish** sections so new contributors do not add `NPM_TOKEN` again.
 
-### 11. Telemetry version drift
+### 11. Telemetry SDK version
 
-If `OSS_SDK_VERSION` in `src/telemetry/flush.ts` does not match `package.json`, telemetry payloads report the wrong SDK version. Run `node scripts/check-sdk-version.mjs` (part of `pnpm verify`) before each release.
+`OSS_SDK_VERSION` comes from `package.json` at build time (`pnpm generate:version` → `src/sdk-version.generated.ts`). Do not edit the generated file by hand. `pnpm verify` regenerates it and runs `--check`.
 
 ## Checklist for a new repo (e.g. target-supabase-sdk)
 
