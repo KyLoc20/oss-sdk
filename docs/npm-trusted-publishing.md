@@ -191,7 +191,14 @@ Copy and adapt:
 ## Routine release (after setup)
 
 ```bash
-# Bump version in package.json, commit to main
+# Bumps package.json, regenerates src/sdk-version.generated.ts (version script), commits
+pnpm version patch   # or minor / major
+git push origin main --follow-tags
+```
+
+Or bump `package.json` by hand, run `pnpm generate:version`, commit both files, then:
+
+```bash
 git tag vX.Y.Z
 git push origin main vX.Y.Z
 ```

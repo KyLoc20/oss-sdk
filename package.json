@@ -39,6 +39,7 @@
   "scripts": {
     "clean": "node --input-type=module -e \"import fs from 'node:fs'; fs.rmSync('dist', { recursive: true, force: true })\"",
     "generate:version": "node scripts/generate-sdk-version.mjs",
+    "version": "node scripts/generate-sdk-version.mjs && git add src/sdk-version.generated.ts",
     "build": "pnpm generate:version && pnpm clean && tsc -p tsconfig.build.json",
     "typecheck": "pnpm generate:version && tsc -p tsconfig.json --noEmit",
     "dev": "pnpm generate:version && tsc -p tsconfig.build.json --watch",

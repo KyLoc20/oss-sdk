@@ -15,6 +15,7 @@
 - `bucket?` on all storage params applies to every kind (not r2-only).
 - Public package entry no longer exports `remoteFs` (implementation retained privately).
 - Remove hardcoded `OSS_SDK_VERSION` in `flush.ts`; build/typecheck/verify regenerate and check the generated file.
+- `package.json` `version` script regenerates `sdk-version.generated.ts` on `pnpm version patch|minor|major`.
 
 ## 0.1.2 — 2026-11-15
 
